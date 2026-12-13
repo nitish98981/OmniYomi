@@ -1,13 +1,14 @@
 package com.omniyomi.app.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -26,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.omniyomi.app.data.LibraryStore
 import com.omniyomi.app.model.MediaItemEntry
+import com.omniyomi.app.source.ExtensionStore
+import com.omniyomi.app.source.MediaDownloadHelper
 import com.omniyomi.app.ui.screens.BrowseScreen
 import com.omniyomi.app.ui.screens.ComicReaderScreen
 import com.omniyomi.app.ui.screens.DetailScreen
@@ -38,9 +41,9 @@ import com.omniyomi.app.ui.screens.VideoPlayerScreen
 private sealed interface AppOverlay {
     data object None : AppOverlay
     data class Detail(val item: MediaItemEntry) : AppOverlay
-    data class VideoPlayer(val item: MediaItemEntry) : AppOverlay
+    data class VideoPlayer(val item: MediaItemEntry, val playUrl: String) : AppOverlay
     data class ComicReader(val item: MediaItemEntry) : AppOverlay
-    data class NovelReader(val item: MediaItemEntry) : AppOverlay
+    data class NovelReader(val item: MediaItemEntry, val readUrl: String) : AppOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,16 +51,27 @@ private sealed interface AppOverlay {
 fun OmniYomiApp() {
     val context = LocalContext.current
     val store = remember { LibraryStore(context) }
+    val extensionStore = remember { ExtensionStore(context) }
 
     var selectedBottomTab by remember { mutableIntStateOf(1) } // Default to Browse
     var library by remember { mutableStateOf(store.getLibrary()) }
     var history by remember { mutableStateOf(store.getHistory()) }
     var defaultReaderMode by remember { mutableStateOf(store.getDefaultReaderMode()) }
+    var customExtensions by remember { mutableStateOf(extensionStore.getExtensions()) }
     var overlay by remember { mutableStateOf<AppOverlay>(AppOverlay.None) }
+
+    var requestedCategory by remember { mutableStateOf<String?>(null) }
+    var requestedQuery by remember { mutableStateOf<String?>(null) }
 
     fun recordAndPlayVideo(item: MediaItemEntry) {
         history = store.addHistory(item)
-        overlay = AppOverlay.VideoPlayer(item)
+        val offlineFile = MediaDownloadHelper.getDownloadedFile(context, item.id)
+        val finalUrl = if (offlineFile != null && offlineFile.name.endsWith(".mp4")) {
+            Uri.fromFile(offlineFile).toString()
+        } else {
+            item.streamUrl
+        }
+        overlay = AppOverlay.VideoPlayer(item, finalUrl)
     }
 
     fun recordAndReadComic(item: MediaItemEntry) {
@@ -67,7 +81,13 @@ fun OmniYomiApp() {
 
     fun recordAndReadNovel(item: MediaItemEntry) {
         history = store.addHistory(item)
-        overlay = AppOverlay.NovelReader(item)
+        val offlineFile = MediaDownloadHelper.getDownloadedFile(context, item.id)
+        val finalUrl = if (offlineFile != null && offlineFile.name.endsWith(".txt")) {
+            Uri.fromFile(offlineFile).toString()
+        } else {
+            item.textUrl
+        }
+        overlay = AppOverlay.NovelReader(item, finalUrl)
     }
 
     BackHandler(enabled = overlay !is AppOverlay.None) {
@@ -83,7 +103,7 @@ fun OmniYomiApp() {
         is AppOverlay.VideoPlayer -> {
             VideoPlayerScreen(
                 title = active.item.title,
-                videoUrl = active.item.streamUrl,
+                videoUrl = active.playUrl,
                 onBack = {
                     overlay = if (active.item.isLocal) AppOverlay.None else AppOverlay.Detail(active.item)
                 }
@@ -104,7 +124,7 @@ fun OmniYomiApp() {
         is AppOverlay.NovelReader -> {
             NovelReaderScreen(
                 title = active.item.title,
-                textUrl = active.item.textUrl,
+                textUrl = active.readUrl,
                 onBack = {
                     overlay = if (active.item.isLocal) AppOverlay.None else AppOverlay.Detail(active.item)
                 }
@@ -119,14 +139,20 @@ fun OmniYomiApp() {
                 onToggleBookmark = { library = store.toggleLibrary(active.item) },
                 onPlayVideo = ::recordAndPlayVideo,
                 onReadComic = ::recordAndReadComic,
-                onReadNovel = ::recordAndReadNovel
+                onReadNovel = ::recordAndReadNovel,
+                onReadManhwaSearch = { queryTitle ->
+                    overlay = AppOverlay.None
+                    selectedBottomTab = 1
+                    requestedCategory = "manhwa"
+                    requestedQuery = queryTitle
+                }
             )
             return
         }
         AppOverlay.None -> Unit
     }
 
-    val tabLabels = listOf("Library", "Browse", "History", "More")
+    val tabLabels = listOf("Library", "Browse", "History", "Extensions")
 
     Scaffold(
         topBar = {
@@ -157,8 +183,8 @@ fun OmniYomiApp() {
                 NavigationBarItem(
                     selected = selectedBottomTab == 3,
                     onClick = { selectedBottomTab = 3 },
-                    icon = { Icon(Icons.Filled.MoreHoriz, contentDescription = "More") },
-                    label = { Text("More") }
+                    icon = { Icon(Icons.Filled.Extension, contentDescription = "Extensions") },
+                    label = { Text("Extensions") }
                 )
             }
         }
@@ -177,7 +203,14 @@ fun OmniYomiApp() {
                     onItemClick = { overlay = AppOverlay.Detail(it) },
                     onOpenLocalVideo = ::recordAndPlayVideo,
                     onOpenLocalComic = ::recordAndReadComic,
-                    onOpenLocalNovel = ::recordAndReadNovel
+                    onOpenLocalNovel = ::recordAndReadNovel,
+                    customExtensions = customExtensions,
+                    requestedCategory = requestedCategory,
+                    requestedQuery = requestedQuery,
+                    onRequestConsumed = {
+                        requestedCategory = null
+                        requestedQuery = null
+                    }
                 )
                 2 -> HistoryScreen(
                     history = history,
@@ -199,6 +232,16 @@ fun OmniYomiApp() {
                     onReaderModeChange = { newMode ->
                         defaultReaderMode = newMode
                         store.setDefaultReaderMode(newMode)
+                    },
+                    customExtensions = customExtensions,
+                    onAddExtension = { name, url, type ->
+                        customExtensions = extensionStore.addExtension(name, url, type)
+                    },
+                    onToggleExtension = { id ->
+                        customExtensions = extensionStore.toggleExtension(id)
+                    },
+                    onRemoveExtension = { id ->
+                        customExtensions = extensionStore.removeExtension(id)
                     }
                 )
             }

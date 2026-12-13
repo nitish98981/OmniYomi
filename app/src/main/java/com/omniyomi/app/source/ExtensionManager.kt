@@ -54,10 +54,6 @@ data class ChapterOrEpisode(
     val subtitle: String = ""
 )
 
-/**
- * Legal Custom Extension Source:
- * Supports both JSON media catalogs and standard OPDS XML public-domain feeds.
- */
 class CustomExtensionSource(private val ext: CustomExtension) : MediaSource {
     override val id: String = ext.id
     override val name: String = ext.name
@@ -96,7 +92,9 @@ class CustomExtensionSource(private val ext: CustomExtension) : MediaSource {
         val list = mutableListOf<MediaItemEntry>()
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val itemTitle = item.optString("title").ifBlank { continue }
+            val itemTitle = item.optString("title")
+            if (itemTitle.isBlank()) continue
+
             val parsedType = runCatching {
                 MediaType.valueOf(item.optString("type", ext.defaultType.name).uppercase())
             }.getOrDefault(ext.defaultType)
